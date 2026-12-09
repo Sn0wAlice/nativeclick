@@ -32,7 +32,6 @@ The client speaks protocol revision **54493**. The server's current revision is 
 | Type | State |
 | --- | --- |
 | `QBit(type, dimension[, stride])` | Not recognised: the query fails. |
-| `Nested` without `flatten_nested = 1` | Rejected with an explicit error. |
 | `AggregateFunction` | Rejected by design: states have no generic format. Select `finalizeAggregation(column)` instead. |
 | `JSON` | Read and written as text only; typed paths are not decoded as columns. |
 | `Dynamic` | The flattened layout only. |

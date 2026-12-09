@@ -175,6 +175,7 @@ Connection-level failures are reported to every waiting call, and later calls on
 | `Array(T)` | `Vec<T>`, `[T; N]` |
 | `Map(K, V)` | `HashMap`, `BTreeMap`, `IndexMap` |
 | `Tuple(...)`, named tuples | Rust tuples |
+| `Nested(...)` | one `Vec<T>` per sub-column (the default, flattened form), or `Vec<(A, B, ...)>` with `flatten_nested = 0` |
 | `LowCardinality(T)`, `SimpleAggregateFunction(f, T)` | as `T` |
 | `Point`, `Ring`, `LineString`, `MultiPoint`, `Polygon`, `MultiLineString`, `MultiPolygon` | `Point`, `Ring`, `Polygon`, `MultiPolygon` (and `geo-types` with the feature) |
 | `Variant(...)`, `Dynamic`, `Geometry` | `Value` / `DynamicValue` (value plus actual type), or `T` / `Option<T>` when rows have that type |

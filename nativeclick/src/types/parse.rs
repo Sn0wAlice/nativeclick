@@ -306,11 +306,9 @@ impl FromStr for Type {
                      format): select finalizeAggregation(column) instead. Type: '{s}'"
                 )));
             }
-            "Nested" => {
-                return Err(error(
-                    "Nested is sent as separate Array columns: use flatten_nested = 1",
-                ));
-            }
+            // With `flatten_nested = 0` a Nested column stays whole; it is an array of named tuples
+            // on the wire.
+            "Nested" => Type::Array(Box::new(parse_tuple(&args)?)),
             _ => return Err(error(format!("invalid type with arguments: '{ident}'"))),
         })
     }

@@ -75,3 +75,59 @@ async fn test_client() {
         .unwrap();
     assert_eq!(items, items2);
 }
+
+/// With `flatten_nested = 0` a Nested column is not split into arrays: it is read and written
+/// as an array of tuples.
+#[tokio::test]
+async fn test_nested_not_flattened() {
+    #[derive(nativeclick::Row, Debug, Clone, PartialEq)]
+    struct Whole {
+        id: u32,
+        nest: Vec<(u32, String)>,
+    }
+
+    let client = super::get_client()
+        .await
+        .with_options(nativeclick::QueryOptions::new().setting("flatten_nested", 0));
+    client
+        .execute("DROP TABLE IF EXISTS test_nested_whole")
+        .await
+        .unwrap();
+    client
+        .execute(
+            "CREATE TABLE test_nested_whole (id UInt32, nest Nested(a UInt32, b String)) \
+             ENGINE = Memory",
+        )
+        .await
+        .unwrap();
+
+    let rows = vec![
+        Whole {
+            id: 1,
+            nest: vec![(1, "x".to_string()), (2, "y".to_string())],
+        },
+        Whole {
+            id: 2,
+            nest: vec![],
+        },
+    ];
+    client
+        .insert_native_block("INSERT INTO test_nested_whole FORMAT native", rows.clone())
+        .await
+        .unwrap();
+    let back: Vec<Whole> = client
+        .query_collect("SELECT * FROM test_nested_whole ORDER BY id")
+        .await
+        .unwrap();
+    assert_eq!(back, rows);
+
+    #[derive(nativeclick::Row)]
+    struct Sub {
+        a: Vec<u32>,
+    }
+    let sub: Sub = client
+        .query_one("SELECT nest.a AS a FROM test_nested_whole WHERE id = 1")
+        .await
+        .unwrap();
+    assert_eq!(sub.a, [1, 2]);
+}

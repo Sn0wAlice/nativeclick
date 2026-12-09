@@ -67,6 +67,7 @@ More in [the examples](https://github.com/Sn0wAlice/nativeclick/tree/master/nati
 |---|---|
 | `query::<T>` | stream of rows `T: Row` |
 | `query_collect`, `query_one`, `query_opt` | all rows, the first one, or the first one if any |
+| `query_with_totals` | all rows, plus the `WITH TOTALS` row, the extremes (`extremes = 1`) and the row count before `LIMIT` |
 | `query_raw` | stream of raw `Block`s |
 | `execute` | run a statement and wait for it; `execute_now` does not wait |
 | `insert_native`, `insert_native_block` | insert rows; the query must end with `FORMAT Native` |

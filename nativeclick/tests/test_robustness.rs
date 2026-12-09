@@ -895,3 +895,46 @@ async fn insert_larger_than_one_compressed_frame() {
         (want.rows, want.ids, want.hash)
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// Totals, extremes, rows before limit
+// ---------------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn totals_extremes_and_rows_before_limit() {
+    #[derive(Row, Debug, Clone, PartialEq)]
+    struct Group {
+        k: u64,
+        c: u64,
+    }
+    let group = |k, c| Group { k, c };
+
+    let client = super::get_client().await;
+    let result = bounded(
+        "with totals",
+        client
+            .with_options(nativeclick::QueryOptions::new().setting("extremes", 1))
+            .query_with_totals::<Group>(
+                "SELECT toUInt64(number % 3) AS k, count() AS c FROM numbers(10) \
+                 GROUP BY k WITH TOTALS ORDER BY k LIMIT 2",
+            ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.rows, [group(0, 4), group(1, 3)]);
+    assert_eq!(result.totals, Some(group(0, 10)));
+    // Per column, over the returned rows.
+    assert_eq!(result.extremes, Some((group(0, 3), group(1, 4))));
+    assert_eq!(result.rows_before_limit, Some(3));
+
+    // A plain query has neither, and the connection is still usable.
+    let result = bounded(
+        "plain",
+        client.query_with_totals::<Group>("SELECT toUInt64(1) AS k, toUInt64(2) AS c"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.rows, [group(1, 2)]);
+    assert_eq!(result.totals, None);
+    assert_eq!(result.extremes, None);
+}

@@ -64,11 +64,24 @@ struct InnerClient<R: ClickhouseRead, W: ClickhouseWrite> {
 /// the real cause instead of a bare "channel closed".
 type ClosedReason = Arc<Mutex<Option<NativeclickError>>>;
 
+/// What the server sends beside the rows of a query; complete once its stream has ended.
+#[derive(Default)]
+struct QueryExtras {
+    totals: Option<Block>,
+    extremes: Option<Block>,
+    rows_before_limit: Option<u64>,
+}
+
+type SharedExtras = Arc<Mutex<QueryExtras>>;
+
+/// Answer to a query request: its id, its blocks, and its [`QueryExtras`].
+type StartedQuery = (Uuid, mpsc::Receiver<Result<Block>>, SharedExtras);
+
 struct PendingQuery {
     query: String,
     kind: QueryKind,
     options: Arc<QueryOptions>,
-    response: oneshot::Sender<(Uuid, mpsc::Receiver<Result<Block>>)>,
+    response: oneshot::Sender<StartedQuery>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -81,6 +94,7 @@ enum QueryKind {
 struct ExecutingQuery {
     id: Uuid,
     sender: mpsc::Sender<Result<Block>>,
+    extras: SharedExtras,
     kind: QueryKind,
     /// An INSERT whose header block has not arrived yet.
     awaiting_header: bool,
@@ -124,10 +138,12 @@ impl<R: ClickhouseRead + 'static, W: ClickhouseWrite> InnerClient<R, W> {
             .map(|timeout| tokio::time::Instant::now() + timeout);
         if query.kind == QueryKind::Ping {
             self.output.send_ping().await?;
-            query.response.send((id, receiver)).ok();
+            let extras = SharedExtras::default();
+            query.response.send((id, receiver, extras.clone())).ok();
             self.executing_query = Some(ExecutingQuery {
                 id,
                 sender,
+                extras,
                 kind: QueryKind::Ping,
                 awaiting_header: false,
                 awaiting_data: false,
@@ -179,10 +195,12 @@ impl<R: ClickhouseRead + 'static, W: ClickhouseWrite> InnerClient<R, W> {
             })
             .await?;
 
-        query.response.send((id, receiver)).ok();
+        let extras = SharedExtras::default();
+        query.response.send((id, receiver, extras.clone())).ok();
         self.executing_query = Some(ExecutingQuery {
             id,
             sender,
+            extras,
             kind: query.kind,
             awaiting_header: query.kind == QueryKind::Insert,
             awaiting_data: false,
@@ -356,9 +374,23 @@ impl<R: ClickhouseRead + 'static, W: ClickhouseWrite> InnerClient<R, W> {
                 }
                 self.dispatch_next().await?;
             }
-            ServerPacket::ProfileInfo(_) => {}
-            ServerPacket::Totals(_) => {}
-            ServerPacket::Extremes(_) => {}
+            ServerPacket::ProfileInfo(info) => {
+                if let Some(current) = &self.executing_query
+                    && info.calculated_rows_before_limit
+                {
+                    current.extras.lock().unwrap().rows_before_limit = Some(info.rows_before_limit);
+                }
+            }
+            ServerPacket::Totals(block) => {
+                if let Some(current) = &self.executing_query {
+                    current.extras.lock().unwrap().totals = Some(block.block);
+                }
+            }
+            ServerPacket::Extremes(block) => {
+                if let Some(current) = &self.executing_query {
+                    current.extras.lock().unwrap().extremes = Some(block.block);
+                }
+            }
             ServerPacket::TablesStatusResponse(_) => {}
             ServerPacket::Log(_) => {}
             ServerPacket::TableColumns(_) => {}
@@ -377,6 +409,7 @@ impl<R: ClickhouseRead + 'static, W: ClickhouseWrite> InnerClient<R, W> {
                 default_database: &self.options.default_database,
                 username: &self.options.username,
                 password: &self.options.password,
+                jwt: &self.options.jwt,
             })
             .await?;
         let hello = match reader.receive_hello().await {
@@ -436,10 +469,12 @@ impl<R: ClickhouseRead + 'static, W: ClickhouseWrite> InnerClient<R, W> {
         if let Some(current) = self.executing_query.take() {
             current.sender.send(Err(error.clone())).await.ok();
         }
-        let failed_query = |response: oneshot::Sender<(Uuid, mpsc::Receiver<Result<Block>>)>| {
+        let failed_query = |response: oneshot::Sender<StartedQuery>| {
             let (sender, receiver) = mpsc::channel(1);
             sender.try_send(Err(error.clone())).ok();
-            response.send((Uuid::nil(), receiver)).ok();
+            response
+                .send((Uuid::nil(), receiver, SharedExtras::default()))
+                .ok();
         };
         for query in self.pending_queries.drain(..) {
             failed_query(query.response);
@@ -483,7 +518,7 @@ enum ClientRequestData {
         query: String,
         kind: QueryKind,
         options: Arc<QueryOptions>,
-        response: oneshot::Sender<(Uuid, mpsc::Receiver<Result<Block>>)>,
+        response: oneshot::Sender<StartedQuery>,
     },
     SendData {
         query_id: Uuid,
@@ -570,6 +605,9 @@ pub struct ClientOptions {
     pub quota_key: String,
     /// Limit for opening the connection: TCP connect, TLS and handshake. None waits forever.
     pub connect_timeout: Option<Duration>,
+    /// JSON Web Token to authenticate with (ClickHouse Cloud), instead of `username` and
+    /// `password`. Empty for none. Send it over TLS only: it is a bearer credential.
+    pub jwt: String,
 }
 
 impl Default for ClientOptions {
@@ -581,8 +619,22 @@ impl Default for ClientOptions {
             tcp_nodelay: true,
             quota_key: String::new(),
             connect_timeout: None,
+            jwt: String::new(),
         }
     }
+}
+
+/// Result of [`Client::query_with_totals`].
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct QueryResult<T> {
+    pub rows: Vec<T>,
+    /// The row of `WITH TOTALS`, when the query has it.
+    pub totals: Option<T>,
+    /// `(min, max)` of each column over the result, with the setting `extremes = 1`.
+    pub extremes: Option<(T, T)>,
+    /// Rows the result would have without its `LIMIT`, when the server computed it.
+    pub rows_before_limit: Option<u64>,
 }
 
 /// Options applied to queries, see [`Client::with_options`].
@@ -770,7 +822,7 @@ impl Client {
 
     /// Round trip to the server, after the queries already queued on this connection.
     pub async fn ping(&self) -> Result<()> {
-        let (_, mut receiver) = self.start_query(String::new(), QueryKind::Ping).await?;
+        let (_, mut receiver, _) = self.start_query(String::new(), QueryKind::Ping).await?;
         match drain_error(&mut receiver).await {
             Some(e) => Err(e),
             None => Ok(()),
@@ -781,7 +833,7 @@ impl Client {
         &self,
         query: impl TryInto<ParsedQuery, Error = NativeclickError>,
         kind: QueryKind,
-    ) -> Result<(Uuid, mpsc::Receiver<Result<Block>>)> {
+    ) -> Result<StartedQuery> {
         let (sender, receiver) = oneshot::channel();
         self.sender
             .send(ClientRequest {
@@ -803,7 +855,7 @@ impl Client {
         &self,
         query: impl TryInto<ParsedQuery, Error = NativeclickError>,
     ) -> Result<ReceiverStream<Result<Block>>> {
-        let (_, receiver) = self.start_query(query, QueryKind::Select).await?;
+        let (_, receiver, _) = self.start_query(query, QueryKind::Select).await?;
         Ok(ReceiverStream::new(receiver))
     }
 
@@ -885,7 +937,7 @@ impl Client {
         query: impl TryInto<ParsedQuery, Error = NativeclickError>,
         blocks: impl Stream<Item = Block> + Send + Sync + Unpin + 'static,
     ) -> Result<impl Stream<Item = Result<Block>>> {
-        let (id, mut receiver) = self.start_query(query, QueryKind::Insert).await?;
+        let (id, mut receiver, _) = self.start_query(query, QueryKind::Insert).await?;
         let header = receiver.recv().await.ok_or_else(|| self.closed_error())??;
         self.send_insert_data(id, &mut receiver, blocks.map(Ok))
             .await?;
@@ -904,7 +956,7 @@ impl Client {
         query: impl TryInto<ParsedQuery, Error = NativeclickError>,
         blocks: impl Stream<Item = Vec<T>> + Send + Sync + Unpin + 'static,
     ) -> Result<()> {
-        let (id, mut receiver) = self.start_query(query, QueryKind::Insert).await?;
+        let (id, mut receiver, _) = self.start_query(query, QueryKind::Insert).await?;
         let header = receiver.recv().await.ok_or_else(|| self.closed_error())??;
         let blocks = blocks
             .filter(|rows| std::future::ready(!rows.is_empty()))
@@ -958,6 +1010,38 @@ impl Client {
             out.push(next?);
         }
         Ok(out)
+    }
+
+    /// Same as `query_collect`, and also returns what the server sends beside the rows: the
+    /// `WITH TOTALS` row, the extremes (setting `extremes = 1`) and the row count before `LIMIT`.
+    pub async fn query_with_totals<T: Row>(
+        &self,
+        query: impl TryInto<ParsedQuery, Error = NativeclickError>,
+    ) -> Result<QueryResult<T>> {
+        let (_, mut receiver, extras) = self.start_query(query, QueryKind::Select).await?;
+        let mut rows = vec![];
+        while let Some(block) = receiver.recv().await {
+            rows.extend(block_rows(block?)?);
+        }
+        // The stream has ended, so the extras are complete.
+        let extras = std::mem::take(&mut *extras.lock().unwrap());
+        let totals = match extras.totals {
+            Some(block) => block_rows(block)?.pop(),
+            None => None,
+        };
+        let extremes = match extras.extremes {
+            Some(block) => {
+                let mut rows = block_rows(block)?.into_iter();
+                rows.next().zip(rows.next())
+            }
+            None => None,
+        };
+        Ok(QueryResult {
+            rows,
+            totals,
+            extremes,
+            rows_before_limit: extras.rows_before_limit,
+        })
     }
 
     /// Same as `query`, but returns the first row and discards the rest.
@@ -1032,6 +1116,14 @@ async fn with_timeout<T>(
 }
 
 /// Waits for the end of a query and returns the first error it reported.
+fn block_rows<T: Row>(mut block: Block) -> Result<Vec<T>> {
+    block
+        .take_iter_rows()
+        .filter(|x| !x.is_empty())
+        .map(T::deserialize_row)
+        .collect()
+}
+
 async fn drain_error(receiver: &mut mpsc::Receiver<Result<Block>>) -> Option<NativeclickError> {
     let mut error = None;
     while let Some(block) = receiver.recv().await {

@@ -11,6 +11,9 @@ use uuid::Uuid;
 /// `validate_tcp_client_information` require both to match.
 pub const CLIENT_NAME: &str = "ClickHouse nativeclick";
 
+/// `EncodedUserInfo::JWT_AUTHENTICAION_MARKER` of the server.
+const JWT_AUTHENTICATION_MARKER: &str = " JWT AUTHENTICATION ";
+
 pub struct InternalClientOut<W: ClickhouseWrite> {
     writer: W,
     /// Negotiated revision: 0 until the server Hello is read.
@@ -21,6 +24,8 @@ pub struct ClientHello<'a> {
     pub default_database: &'a str,
     pub username: &'a str,
     pub password: &'a str,
+    /// Replaces the user and password when not empty.
+    pub jwt: &'a str,
 }
 
 #[repr(u8)]
@@ -335,8 +340,15 @@ impl<W: ClickhouseWrite> InternalClientOut<W> {
             .write_var_uint(protocol::DBMS_TCP_PROTOCOL_VERSION)
             .await?;
         self.writer.write_string(params.default_database).await?;
-        self.writer.write_string(params.username).await?;
-        self.writer.write_string(params.password).await?;
+        if params.jwt.is_empty() {
+            self.writer.write_string(params.username).await?;
+            self.writer.write_string(params.password).await?;
+        } else {
+            // As `clickhouse-client --jwt`: a marker in place of the user, the token in place
+            // of the password.
+            self.writer.write_string(JWT_AUTHENTICATION_MARKER).await?;
+            self.writer.write_string(params.jwt).await?;
+        }
         self.writer.flush().await?;
         Ok(())
     }
@@ -344,7 +356,44 @@ impl<W: ClickhouseWrite> InternalClientOut<W> {
 
 #[cfg(test)]
 mod tests {
-    use super::quote_parameter;
+    use super::{ClientHello, InternalClientOut, quote_parameter};
+
+    /// Bytes of a Hello packet for the given credentials.
+    async fn hello(username: &str, password: &str, jwt: &str) -> Vec<u8> {
+        let mut client = InternalClientOut::new(Vec::new());
+        client
+            .send_hello(ClientHello {
+                default_database: "db",
+                username,
+                password,
+                jwt,
+            })
+            .await
+            .unwrap();
+        client.writer
+    }
+
+    #[tokio::test]
+    async fn jwt_replaces_user_and_password() {
+        // Strings are length-prefixed; these are the last two fields of the packet.
+        let tail = |user: &str, secret: &str| {
+            let mut out = vec![user.len() as u8];
+            out.extend_from_slice(user.as_bytes());
+            out.push(secret.len() as u8);
+            out.extend_from_slice(secret.as_bytes());
+            out
+        };
+        assert!(
+            hello("alice", "pw", "")
+                .await
+                .ends_with(&tail("alice", "pw"))
+        );
+        assert!(
+            hello("alice", "pw", "tok.en")
+                .await
+                .ends_with(&tail(" JWT AUTHENTICATION ", "tok.en"))
+        );
+    }
 
     #[test]
     fn parameters_are_quoted() {

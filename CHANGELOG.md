@@ -5,6 +5,7 @@
 - Compressed INSERT data is sent in frames of at most 1 MiB, like `clickhouse-client`. A block used to go out as a single frame, which fails on very large blocks.
 - `Client::query_with_totals` returns the rows with the `WITH TOTALS` row, the extremes and the row count before `LIMIT`. These packets used to be dropped.
 - `ClientOptions::jwt` authenticates with a JSON Web Token (ClickHouse Cloud) instead of a user and password. Code that builds `ClientOptions` without `..Default::default()` needs the new field.
+- `ClientOptions::compression` chooses the compression of a connection: `Compression::Lz4` (default), `Zstd` or `None`. Data was always sent as LZ4.
 
 ## 0.26.11
 

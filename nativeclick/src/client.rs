@@ -6,7 +6,7 @@ use std::{
 
 use futures_util::{Stream, StreamExt, stream};
 use indexmap::IndexMap;
-use protocol::CompressionMethod;
+use protocol::Compression;
 use tokio::{
     io::{AsyncRead, AsyncWrite, BufReader, BufWriter},
     net::{TcpStream, ToSocketAddrs},
@@ -118,7 +118,7 @@ fn empty_block() -> Block {
 impl<R: ClickhouseRead + 'static, W: ClickhouseWrite> InnerClient<R, W> {
     pub fn new(reader: R, writer: W, options: ClientOptions, closed: ClosedReason) -> Self {
         Self {
-            input: Some(InternalClientIn::new(reader)),
+            input: Some(InternalClientIn::new(reader, options.compression)),
             output: InternalClientOut::new(writer),
             options,
             pending_queries: VecDeque::new(),
@@ -189,7 +189,7 @@ impl<R: ClickhouseRead + 'static, W: ClickhouseWrite> InnerClient<R, W> {
                 },
                 settings: &settings,
                 stage: QueryProcessingStage::Complete,
-                compression: CompressionMethod::default(),
+                compression: self.options.compression,
                 query: &query.query,
                 parameters: &query.options.parameters,
             })
@@ -209,7 +209,7 @@ impl<R: ClickhouseRead + 'static, W: ClickhouseWrite> InnerClient<R, W> {
         });
         // Terminates the (empty) list of external tables.
         self.output
-            .send_data(empty_block(), CompressionMethod::default(), "", false)
+            .send_data(empty_block(), self.options.compression, "", false)
             .await?;
         Ok(())
     }
@@ -233,7 +233,7 @@ impl<R: ClickhouseRead + 'static, W: ClickhouseWrite> InnerClient<R, W> {
                 if current.awaiting_data {
                     current.awaiting_data = false;
                     self.output
-                        .send_data(empty_block(), CompressionMethod::default(), "", false)
+                        .send_data(empty_block(), self.options.compression, "", false)
                         .await?;
                 }
             }
@@ -299,7 +299,7 @@ impl<R: ClickhouseRead + 'static, W: ClickhouseWrite> InnerClient<R, W> {
                     current.awaiting_data = false;
                 }
                 self.output
-                    .send_data(block, CompressionMethod::default(), "", false)
+                    .send_data(block, self.options.compression, "", false)
                     .await?;
                 response.send(Ok(())).ok();
             }
@@ -326,7 +326,7 @@ impl<R: ClickhouseRead + 'static, W: ClickhouseWrite> InnerClient<R, W> {
                     current.awaiting_header = false;
                     if current.cancelled {
                         self.output
-                            .send_data(empty_block(), CompressionMethod::default(), "", false)
+                            .send_data(empty_block(), self.options.compression, "", false)
                             .await?;
                         return Ok(());
                     }
@@ -345,7 +345,7 @@ impl<R: ClickhouseRead + 'static, W: ClickhouseWrite> InnerClient<R, W> {
                     // The server skips the remaining data of a failed INSERT up to the empty
                     // block; send it now so it is ready for the next query.
                     self.output
-                        .send_data(empty_block(), CompressionMethod::default(), "", false)
+                        .send_data(empty_block(), self.options.compression, "", false)
                         .await?;
                 }
                 current.sender.send(Err(e.emit())).await.ok();
@@ -608,6 +608,8 @@ pub struct ClientOptions {
     /// JSON Web Token to authenticate with (ClickHouse Cloud), instead of `username` and
     /// `password`. Empty for none. Send it over TLS only: it is a bearer credential.
     pub jwt: String,
+    /// Compression of data blocks, in both directions.
+    pub compression: Compression,
 }
 
 impl Default for ClientOptions {
@@ -620,6 +622,7 @@ impl Default for ClientOptions {
             quota_key: String::new(),
             connect_timeout: None,
             jwt: String::new(),
+            compression: Compression::default(),
         }
     }
 }

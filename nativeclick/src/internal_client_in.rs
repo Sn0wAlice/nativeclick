@@ -20,15 +20,15 @@ pub struct InternalClientIn<R: ClickhouseRead> {
     /// Negotiated revision: 0 until the server Hello is read.
     pub revision: u64,
     /// Whether the queries of this connection ask for compressed data.
-    pub compression: CompressionMethod,
+    pub compression: Compression,
 }
 
 impl<R: ClickhouseRead + 'static> InternalClientIn<R> {
-    pub fn new(reader: R) -> Self {
+    pub fn new(reader: R, compression: Compression) -> Self {
         InternalClientIn {
             reader,
             revision: 0,
-            compression: CompressionMethod::default(),
+            compression,
         }
     }
 
@@ -179,11 +179,11 @@ impl<R: ClickhouseRead + 'static> InternalClientIn<R> {
         );
     }
 
-    async fn receive_data(&mut self, compression: CompressionMethod) -> Result<ServerData> {
+    async fn receive_data(&mut self, compression: Compression) -> Result<ServerData> {
         let table_name = self.reader.read_utf8_string().await?;
 
         let block = match compression {
-            CompressionMethod::None => Block::read(&mut self.reader, self.revision).await?,
+            Compression::None => Block::read(&mut self.reader, self.revision).await?,
             _ => self.decompress_data().await?,
         };
 
@@ -191,17 +191,17 @@ impl<R: ClickhouseRead + 'static> InternalClientIn<R> {
     }
 
     /// Log and ProfileEvents blocks: compressed like Data only since revision 54481.
-    fn side_channel_compression(&self) -> CompressionMethod {
+    fn side_channel_compression(&self) -> Compression {
         if self.revision >= DBMS_MIN_REVISION_WITH_COMPRESSED_LOGS_PROFILE_EVENTS_COLUMNS {
             self.compression
         } else {
-            CompressionMethod::None
+            Compression::None
         }
     }
 
     async fn receive_table_columns(&mut self) -> Result<TableColumns> {
         #[cfg(feature = "compression")]
-        if !matches!(self.side_channel_compression(), CompressionMethod::None) {
+        if !matches!(self.side_channel_compression(), Compression::None) {
             // Both strings are inside one compressed frame.
             let mut reader = crate::compression::DecompressionReader::new(&mut self.reader);
             let name = reader.read_utf8_string().await?;

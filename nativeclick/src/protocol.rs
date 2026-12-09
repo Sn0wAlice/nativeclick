@@ -237,11 +237,18 @@ pub enum ServerPacket {
     TimezoneUpdate(String),
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-#[allow(unused)]
-pub enum CompressionMethod {
+/// Compression of the data blocks of a connection, see [`crate::ClientOptions::compression`].
+///
+/// It sets the codec of the blocks this client sends. Any value but `None` also asks the server
+/// to compress its answers, with the codec of its own `network_compression_method` setting.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Compression {
+    /// Nothing is compressed, in either direction.
     #[cfg_attr(not(feature = "compression"), default)]
     None,
+    /// The default with the `compression` feature.
     #[cfg_attr(feature = "compression", default)]
-    LZ4,
+    Lz4,
+    /// Level 1, the server's default `network_zstd_compression_level`.
+    Zstd,
 }

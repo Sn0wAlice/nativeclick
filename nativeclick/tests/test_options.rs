@@ -358,3 +358,57 @@ async fn server_logs_are_received() {
     bounded("insert", with.execute("SELECT 1")).await.unwrap();
     assert!(!client.is_closed());
 }
+
+/// Each compression choice round-trips data in both directions, including a block larger than
+/// one compressed frame.
+#[tokio::test]
+async fn every_compression_round_trips() {
+    use nativeclick::Compression;
+
+    #[derive(nativeclick::Row, Debug, Clone, PartialEq)]
+    struct Item {
+        id: u64,
+        text: String,
+    }
+    #[derive(nativeclick::Row)]
+    struct Check {
+        rows: u64,
+        ids: u64,
+    }
+
+    for (compression, table) in [
+        (Compression::None, "test_compression_none"),
+        (Compression::Lz4, "test_compression_lz4"),
+        (Compression::Zstd, "test_compression_zstd"),
+    ] {
+        let client = super::get_client_with(|options| options.compression = compression).await;
+        super::prepare_table(table, "id UInt64, text String", &client).await;
+        let rows: Vec<Item> = (0..50_000u64)
+            .map(|id| Item {
+                id,
+                text: format!("row number {id:030}"),
+            })
+            .collect();
+        client
+            .insert_native_block(format!("INSERT INTO {table} FORMAT native"), rows.clone())
+            .await
+            .unwrap_or_else(|e| panic!("{compression:?}: {e}"));
+
+        let check: Check = client
+            .query_one(format!(
+                "SELECT count() AS rows, sum(id) AS ids FROM {table}"
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            (check.rows, check.ids),
+            (50_000, 49_999 * 50_000 / 2),
+            "{compression:?}"
+        );
+        let back: Vec<Item> = client
+            .query_collect(format!("SELECT * FROM {table} ORDER BY id"))
+            .await
+            .unwrap();
+        assert_eq!(back, rows, "{compression:?}");
+    }
+}

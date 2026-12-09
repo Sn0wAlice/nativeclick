@@ -10,31 +10,51 @@ use tokio::io::{AsyncRead, AsyncReadExt, ReadBuf};
 use crate::block::Block;
 use crate::internal_client_in::MAX_COMPRESSION_SIZE;
 use crate::io::ClickhouseRead;
+use crate::protocol::Compression;
 use crate::{NativeclickError, Result};
 
 /// Largest uncompressed payload of one compressed frame: the default `max_compress_block_size`,
 /// which `clickhouse-client` also uses. The server caps a frame at 1 GiB.
 pub const MAX_COMPRESS_BLOCK_SIZE: usize = 1 << 20;
 
+/// Method byte of an uncompressed frame.
+const NONE_METHOD: u8 = 0x02;
 /// Method byte of an LZ4 frame.
-pub const LZ4_METHOD: u8 = 0x82;
+const LZ4_METHOD: u8 = 0x82;
+/// Level of the ZSTD frames sent: the server's default `network_zstd_compression_level`.
+const ZSTD_LEVEL: i32 = 1;
 
-/// Serializes `block` and encodes it as consecutive LZ4 frames of at most
+/// Serializes `block` and encodes it as consecutive frames of at most
 /// [`MAX_COMPRESS_BLOCK_SIZE`] uncompressed bytes each (checksum, header, payload), which the
 /// server reads back as one stream.
-pub async fn compress_block(block: Block, revision: u64) -> Result<Vec<u8>> {
+pub async fn compress_block(
+    block: Block,
+    revision: u64,
+    compression: Compression,
+) -> Result<Vec<u8>> {
     let mut raw = vec![];
     block.write(&mut raw, revision).await?;
-    compress_frames(&raw, MAX_COMPRESS_BLOCK_SIZE)
+    compress_frames(&raw, MAX_COMPRESS_BLOCK_SIZE, compression)
 }
 
-fn compress_frames(raw: &[u8], max_frame: usize) -> Result<Vec<u8>> {
+fn compress_frames(raw: &[u8], max_frame: usize, compression: Compression) -> Result<Vec<u8>> {
+    let failed =
+        |e| NativeclickError::Compression(format!("{compression:?} compression failed: {e}"));
     let mut out = Vec::with_capacity(raw.len() / 2);
     for chunk in raw.chunks(max_frame) {
-        let compressed = lz4::block::compress(chunk, None, false)
-            .map_err(|e| NativeclickError::Compression(format!("LZ4 compression failed: {e}")))?;
+        let (method, compressed) = match compression {
+            Compression::None => (NONE_METHOD, chunk.to_vec()),
+            Compression::Lz4 => (
+                LZ4_METHOD,
+                lz4::block::compress(chunk, None, false).map_err(failed)?,
+            ),
+            Compression::Zstd => (
+                ZSTD_METHOD,
+                zstd::bulk::compress(chunk, ZSTD_LEVEL).map_err(failed)?,
+            ),
+        };
         let mut frame = Vec::with_capacity(compressed.len() + 9);
-        frame.push(LZ4_METHOD);
+        frame.push(method);
         frame.extend_from_slice(&(compressed.len() as u32 + 9).to_le_bytes());
         frame.extend_from_slice(&(chunk.len() as u32).to_le_bytes());
         frame.extend_from_slice(&compressed);
@@ -52,7 +72,7 @@ const ZSTD_METHOD: u8 = 0x90;
 
 pub fn decompress_block(method: u8, data: &[u8], decompressed_size: u32) -> Result<Vec<u8>> {
     let output = match method {
-        0x02 => data.to_vec(),
+        NONE_METHOD => data.to_vec(),
         LZ4_METHOD => decompress_lz4(data, decompressed_size)?,
         ZSTD_METHOD => zstd::bulk::decompress(data, decompressed_size as usize).map_err(|e| {
             NativeclickError::Compression(format!("malformed ZSTD compressed block: {e}"))
@@ -260,7 +280,13 @@ mod tests {
             .flat_map(|i| i.wrapping_mul(2654435761).to_le_bytes())
             .collect();
         // 'static: DecompressionReader needs it.
-        let data: &'static [u8] = compress_frames(&raw, 4096).unwrap().leak();
+        for compression in [Compression::Lz4, Compression::Zstd] {
+            split_round_trip(&raw, compression).await;
+        }
+    }
+
+    async fn split_round_trip(raw: &[u8], compression: Compression) {
+        let data: &'static [u8] = compress_frames(raw, 4096, compression).unwrap().leak();
 
         let mut input = data;
         let mut frames = 0;

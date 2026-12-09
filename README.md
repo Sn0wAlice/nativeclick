@@ -191,7 +191,7 @@ Notes:
 ## Feature flags
 
 - `derive`: the `#[derive(Row)]` macro. Default.
-- `compression`: compression of client/server traffic: writes `lz4`, reads `lz4` and `zstd`. Default.
+- `compression`: compression of client/server traffic, chosen with `ClientOptions::compression` (`Lz4` by default, `Zstd` or `None`). Answers are read in whatever codec the server picks. Default.
 - `serde`: `serde` support on values, and the `Json<T>` wrapper. Default.
 - `bfloat16`: the `BFloat16` type. Default.
 - `tls`: TLS via [tokio-rustls](https://crates.io/crates/tokio-rustls), for `Client::connect_tls` and the bb8 pool.

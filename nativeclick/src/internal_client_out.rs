@@ -149,7 +149,7 @@ pub struct Query<'a> {
     /// Builtin settings: (name, value as text).
     pub settings: &'a [(String, String)],
     pub stage: QueryProcessingStage,
-    pub compression: CompressionMethod,
+    pub compression: Compression,
     pub query: &'a str,
     /// Server-side `{name:Type}` parameters: (name, raw value text).
     pub parameters: &'a [(String, String)],
@@ -225,7 +225,7 @@ impl<W: ClickhouseWrite> InternalClientOut<W> {
         }
         self.writer.write_var_uint(params.stage as u64).await?;
         self.writer
-            .write_u8(if matches!(params.compression, CompressionMethod::None) {
+            .write_u8(if matches!(params.compression, Compression::None) {
                 0
             } else {
                 1
@@ -284,23 +284,23 @@ impl<W: ClickhouseWrite> InternalClientOut<W> {
     }
 
     #[cfg(feature = "compression")]
-    async fn compress_data(&mut self, block: Block) -> Result<()> {
-        let frames = crate::compression::compress_block(block, self.revision).await?;
+    async fn compress_data(&mut self, compression: Compression, block: Block) -> Result<()> {
+        let frames = crate::compression::compress_block(block, self.revision, compression).await?;
         self.writer.write_all(&frames).await?;
         Ok(())
     }
 
     #[cfg(not(feature = "compression"))]
-    async fn compress_data(&mut self, _block: Block) -> Result<()> {
-        panic!(
-            "attempted to use compression when not compiled with `compression` feature in nativeclick"
-        );
+    async fn compress_data(&mut self, _compression: Compression, _block: Block) -> Result<()> {
+        Err(crate::NativeclickError::Unsupported(
+            "compression needs the `compression` feature of nativeclick".to_string(),
+        ))
     }
 
     pub async fn send_data(
         &mut self,
         block: Block,
-        compression: CompressionMethod,
+        compression: Compression,
         name: &str,
         scalar: bool,
     ) -> Result<()> {
@@ -315,12 +315,10 @@ impl<W: ClickhouseWrite> InternalClientOut<W> {
         }
         self.writer.write_string(name).await?;
         match compression {
-            CompressionMethod::None => {
+            Compression::None => {
                 block.write(&mut self.writer, self.revision).await?;
             }
-            CompressionMethod::LZ4 => {
-                self.compress_data(block).await?;
-            }
+            compression => self.compress_data(compression, block).await?,
         }
 
         self.writer.flush().await?;

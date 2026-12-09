@@ -18,6 +18,11 @@ pub mod test_types;
 use nativeclick::{Client, ClientOptions};
 
 pub async fn get_client() -> Client {
+    get_client_with(|_| {}).await
+}
+
+/// A test client whose options are adjusted by `adjust`.
+pub async fn get_client_with(adjust: impl FnOnce(&mut ClientOptions)) -> Client {
     let mut options = ClientOptions::default();
 
     if let Ok(user) = std::env::var("NATIVECLICK_TEST_USER") {
@@ -35,6 +40,7 @@ pub async fn get_client() -> Client {
     let address =
         std::env::var("NATIVECLICK_TEST_ADDR").unwrap_or_else(|_| "127.0.0.1:9000".into());
 
+    adjust(&mut options);
     Client::connect(address, options).await.unwrap()
 }
 /// Drop the table if it exists, and create it with the given structure.

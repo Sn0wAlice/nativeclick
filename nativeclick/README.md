@@ -15,7 +15,7 @@ See [CHANGELOG.md](https://github.com/Sn0wAlice/nativeclick/blob/master/CHANGELO
 
 ## Why a fork
 
-Nativeclick was forked from klickhouse 0.15 because of compatibility and reliability problems: no ClickHouse 26.9 support, silently lost INSERT errors, panics on valid server data, missing types. The full comparison is in [docs/why-fork.md](https://github.com/Sn0wAlice/nativeclick/blob/master/docs/why-fork.md).
+Nativeclick was forked from klickhouse 0.15 because of compatibility and reliability problems: no ClickHouse 26.9 support, silently lost INSERT errors, panics on valid server data, missing types. The full comparison is in the [wiki](https://github.com/Sn0wAlice/nativeclick/wiki/Why-Fork).
 
 That was the reason for the original fork. Nativeclick no longer follows upstream: it does not merge klickhouse changes and does not send pull requests there.
 

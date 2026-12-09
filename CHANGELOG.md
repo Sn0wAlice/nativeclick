@@ -9,6 +9,7 @@
 - `Client::subscribe_logs` and `Client::subscribe_profile_events` deliver the server's log lines (setting `send_logs_level`) and profile events, with their query id. These packets used to be dropped.
 - A `Nested` column of a table created with `flatten_nested = 0` is read and written as an array of tuples. It used to be an error.
 - `QueryOptions::trace_context` attaches queries to an OpenTelemetry trace: the server records its spans under that trace, as children of the caller's span.
+- The client info fields of protocol revision 54499 (`http_host`, `tls_sni`) are written when that revision is negotiated. The client still announces 54493: only `INSERT ... RETURNING` (54495) keeps it there.
 
 ## 0.26.11
 

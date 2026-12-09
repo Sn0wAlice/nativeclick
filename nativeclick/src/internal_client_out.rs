@@ -119,6 +119,10 @@ impl ClientInfo<'_> {
         if revision >= DBMS_MIN_PROTOCOL_VERSION_WITH_INTERSERVER_CURRENT_ROLES {
             to.write_u8(0).await?; // no current roles
         }
+        if revision >= DBMS_MIN_REVISION_WITH_HTTP_HOST_AND_TLS_SNI_IN_CLIENT_INFO {
+            to.write_string("").await?; // http_host: not an HTTP query
+            to.write_string("").await?; // tls_sni
+        }
 
         Ok(())
     }
@@ -373,6 +377,44 @@ mod tests {
             .await
             .unwrap();
         client.writer
+    }
+
+    /// Bytes of the client info of a query at `revision`.
+    async fn client_info(revision: u64) -> Vec<u8> {
+        let info = super::ClientInfo {
+            kind: super::QueryKind::InitialQuery,
+            initial_user: "",
+            initial_query_id: "",
+            initial_address: "0.0.0.0:0",
+            initial_query_start_time: 0,
+            os_user: "",
+            client_hostname: "",
+            client_name: super::CLIENT_NAME,
+            client_version_major: 26,
+            client_version_minor: 11,
+            client_tcp_protocol_version: revision,
+            quota_key: "",
+            distributed_depth: 0,
+            client_version_patch: 0,
+            open_telemetry: None,
+            client_agent: "",
+        };
+        let mut out = vec![];
+        info.write(&mut out, revision).await.unwrap();
+        out
+    }
+
+    /// Revision 54499 appends `http_host` and `tls_sni`, both empty, and nothing else changes
+    /// from the revision this client announces.
+    #[tokio::test]
+    async fn client_info_of_revision_54499() {
+        // The revision is itself a field, of the same encoded length for all three.
+        let current = client_info(crate::protocol::DBMS_TCP_PROTOCOL_VERSION).await;
+        let before = client_info(54498).await;
+        let after = client_info(54499).await;
+        assert_eq!(current.len(), before.len());
+        assert_eq!(after.len(), before.len() + 2);
+        assert_eq!(&after[after.len() - 2..], [0, 0]);
     }
 
     #[tokio::test]

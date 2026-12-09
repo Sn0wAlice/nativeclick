@@ -39,11 +39,14 @@ pub const DBMS_MIN_REVISION_WITH_CLIENT_AGENT_IN_CLIENT_INFO: u64 = 54485;
 pub const DBMS_MIN_PROTOCOL_VERSION_WITH_INTERNAL_QUERY_FLAG: u64 = 54486;
 pub const DBMS_MIN_PROTOCOL_VERSION_WITH_INTERSERVER_CURRENT_ROLES: u64 = 54488;
 pub const DBMS_MIN_REVISION_WITH_STRING_WITH_SIZE_STREAM_SERIALIZATION: u64 = 54492;
+pub const DBMS_MIN_REVISION_WITH_HTTP_HOST_AND_TLS_SNI_IN_CLIENT_INFO: u64 = 54499;
 
 /// Revision announced by this client (a 26.9 server answers 54492, 26.10 54494, 26.11 54497).
 ///
 /// Kept below 54495 (`INSERT ... RETURNING`): from that revision the server may send packets
-/// while the client is still sending INSERT data, which the insert path does not read.
+/// while the client is still sending INSERT data, which the insert path does not read. It is the
+/// only thing in the way: of the later revisions up to 54499, the one other change a plain client
+/// sees is two client info fields (54499), which are already written.
 ///
 /// Column formats this implies, all decoded: custom serialization kinds (54454), sparse columns
 /// (54465, Nullable at 54483), replicated columns (54482), size-stream Strings (54492).

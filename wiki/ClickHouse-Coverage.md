@@ -20,7 +20,7 @@ The client speaks protocol revision **54493**. The server's current revision is 
 | Missing | Effect |
 | --- | --- |
 | `INSERT ... RETURNING` (revision 54495) | The query fails with the server's `NOT_IMPLEMENTED` error. |
-| Revisions 54494 to 54499 | Apart from `RETURNING`, these mostly concern server-to-server exchanges; 54499 adds two fields to the client info. |
+| Revisions 54494 to 54499 | Not announced, because of `RETURNING` alone: the rest concerns server-to-server exchanges, and the two client info fields of 54499 are already written. |
 | External tables | A query cannot carry a temporary table (for `GLOBAL IN` or a `JOIN` on local data). |
 | Chunked packets | The client announces `notchunked`. A server configured to require chunked packets refuses the connection. |
 | SSH key authentication | The `SshChallenge` packet is an error. |

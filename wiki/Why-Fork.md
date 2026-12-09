@@ -51,6 +51,8 @@ The klickhouse column is a snapshot of 0.15. Klickhouse has kept moving since (i
 
 ## Decoding speed
 
+Current figures are on the [Performance](Performance) page. This table is the gain of the 0.26.9 optimizations.
+
 Decoding speed of this crate's decoder before and after the 0.26.9 optimizations. Measured with `examples/throughput.rs` (2M rows × 5 columns, ClickHouse 26.9 on localhost, ZSTD answers):
 
 | | before | after |

@@ -3,11 +3,16 @@
 //! ```sh
 //! NATIVECLICK_TEST_ADDR=127.0.0.1:9000 cargo run --release --example throughput
 //! ```
+//!
+//! Optional environment:
+//! - `THROUGHPUT_COMPRESSION`: `lz4` (default), `zstd` or `none`, for both directions;
+//! - `THROUGHPUT_BATCH`: rows per inserted block (default 100000);
+//! - `THROUGHPUT_ROUNDS`, `THROUGHPUT_INSERT_ROUNDS`: repetitions (default 2 and 1).
 
 use std::time::Instant;
 
 use futures_util::StreamExt;
-use nativeclick::{Client, ClientOptions, Row};
+use nativeclick::{Client, ClientOptions, Compression, QueryOptions, Row};
 
 #[derive(Row, Clone)]
 struct Item {
@@ -36,7 +41,28 @@ fn report(what: &str, started: Instant, rows: u64) {
 async fn main() -> nativeclick::Result<()> {
     let address =
         std::env::var("NATIVECLICK_TEST_ADDR").unwrap_or_else(|_| "127.0.0.1:9000".into());
-    let client = Client::connect(address, ClientOptions::default()).await?;
+    let codec = std::env::var("THROUGHPUT_COMPRESSION").unwrap_or_else(|_| "lz4".into());
+    let compression = match codec.as_str() {
+        "none" => Compression::None,
+        "zstd" => Compression::Zstd,
+        _ => Compression::Lz4,
+    };
+    let options = ClientOptions {
+        compression,
+        ..Default::default()
+    };
+    let mut client = Client::connect(address, options).await?;
+    if compression != Compression::None {
+        // The server picks the codec of its answers: make it the same one.
+        client = client.with_options(
+            QueryOptions::new().setting("network_compression_method", codec.to_uppercase()),
+        );
+    }
+    let batch = std::env::var("THROUGHPUT_BATCH")
+        .ok()
+        .and_then(|x| x.parse().ok())
+        .unwrap_or(100_000);
+    println!("compression {compression:?}, insert blocks of {batch} rows");
 
     let rounds = std::env::var("THROUGHPUT_ROUNDS")
         .ok()
@@ -83,12 +109,8 @@ async fn main() -> nativeclick::Result<()> {
         .unwrap_or(1);
     for _ in 0..insert_rounds {
         let started = Instant::now();
-        let batches = futures_util::stream::iter(
-            items
-                .chunks(100_000)
-                .map(|x| x.to_vec())
-                .collect::<Vec<_>>(),
-        );
+        let batches =
+            futures_util::stream::iter(items.chunks(batch).map(|x| x.to_vec()).collect::<Vec<_>>());
         client
             .insert_native("INSERT INTO throughput FORMAT Native", batches)
             .await?;

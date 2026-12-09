@@ -4,6 +4,7 @@
 
 **Project**
 - [ClickHouse coverage](ClickHouse-Coverage)
+- [Performance](Performance)
 - [Why a fork](Why-Fork)
 
 **Usage** (README)

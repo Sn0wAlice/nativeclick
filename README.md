@@ -220,6 +220,8 @@ To measure throughput:
 NATIVECLICK_TEST_ADDR=127.0.0.1:19000 cargo run --release --example throughput
 ```
 
+Figures and tuning advice are in the wiki: [Performance](https://github.com/Sn0wAlice/nativeclick/wiki/Performance).
+
 ## Credit
 
 Nativeclick started as a fork of [klickhouse](https://github.com/Protryon/klickhouse) by Protryon. `nativeclick_derive` was made by copy/paste/simplify of `serde_derive` to get maximal functionality and performance at the lowest time cost. In a prototype, `serde` was used directly, but this was abandoned because of the lock-in of `serde`'s data model.

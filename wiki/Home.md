@@ -9,6 +9,7 @@ The crate version follows the ClickHouse version it targets (`0.26.11` targets C
 | Page | What it covers |
 | --- | --- |
 | [ClickHouse coverage](ClickHouse-Coverage) | What the client supports of the native protocol and the data types, and what is still missing. |
+| [Performance](Performance) | Measured throughput, how to reproduce it, and the choices that matter: compression, reading, inserts, connections. |
 | [Why a fork](Why-Fork) | Why nativeclick was forked from klickhouse 0.15, and why it no longer follows it. |
 
 ## Using the crate

@@ -47,6 +47,113 @@ const FORMAT_SETTINGS: [(&str, &str); 2] = [
 
 // Maximum number of progress statuses to keep in memory. New statuses evict old ones.
 const PROGRESS_CAPACITY: usize = 100;
+// Same for server logs and profile events, which come in bursts.
+const SIDE_CAPACITY: usize = 1024;
+
+/// A line of the server's log about a query, sent when the setting `send_logs_level` is set.
+/// See [`Client::subscribe_logs`].
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct ServerLog {
+    pub event_time: crate::DateTime,
+    pub event_time_microseconds: u32,
+    pub host_name: String,
+    pub query_id: String,
+    pub thread_id: u64,
+    /// Syslog-like level: 1 fatal … 8 test; 3 is error, 6 information, 8 trace.
+    pub priority: i8,
+    /// The logger that wrote the line.
+    pub source: String,
+    pub text: String,
+}
+
+/// A counter the server reports while it runs a query (`system.events` names, such as
+/// `SelectedRows`). See [`Client::subscribe_profile_events`].
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct ProfileEvent {
+    pub host_name: String,
+    pub current_time: crate::DateTime,
+    pub thread_id: u64,
+    /// `increment` (a delta to add up) or `gauge` (a current value).
+    pub kind: String,
+    pub name: String,
+    pub value: i64,
+}
+
+/// Rows of a Log or ProfileEvents block. Not `#[derive(Row)]`: the derive is an optional feature.
+trait FromBlock: Sized {
+    fn from_block(block: Block) -> Result<Vec<Self>>;
+}
+
+/// Takes the column `name` out of `block`, converted.
+fn take_column<T: crate::FromSql>(
+    block: &mut Block,
+    name: &'static str,
+) -> Result<std::vec::IntoIter<T>> {
+    let missing = || NativeclickError::MissingField(name);
+    let type_ = block.column_types.get(name).ok_or_else(missing)?;
+    let values = block.column_data.swap_remove(name).ok_or_else(missing)?;
+    let values: Result<Vec<T>> = values
+        .into_iter()
+        .map(|value| T::from_sql_column(type_, value))
+        .collect();
+    Ok(values?.into_iter())
+}
+
+impl FromBlock for ServerLog {
+    fn from_block(mut block: Block) -> Result<Vec<Self>> {
+        let block = &mut block;
+        let mut event_time = take_column(block, "event_time")?;
+        let mut event_time_microseconds = take_column(block, "event_time_microseconds")?;
+        let mut host_name = take_column(block, "host_name")?;
+        let mut query_id = take_column(block, "query_id")?;
+        let mut thread_id = take_column(block, "thread_id")?;
+        let mut priority = take_column(block, "priority")?;
+        let mut source = take_column(block, "source")?;
+        let text = take_column(block, "text")?;
+        // Columns of a block have the same length.
+        text.map_while(|text| {
+            Some(ServerLog {
+                event_time: event_time.next()?,
+                event_time_microseconds: event_time_microseconds.next()?,
+                host_name: host_name.next()?,
+                query_id: query_id.next()?,
+                thread_id: thread_id.next()?,
+                priority: priority.next()?,
+                source: source.next()?,
+                text,
+            })
+        })
+        .map(Ok)
+        .collect()
+    }
+}
+
+impl FromBlock for ProfileEvent {
+    fn from_block(mut block: Block) -> Result<Vec<Self>> {
+        let block = &mut block;
+        let mut host_name = take_column(block, "host_name")?;
+        let mut current_time = take_column(block, "current_time")?;
+        let mut thread_id = take_column(block, "thread_id")?;
+        let mut kind = take_column(block, "type")?;
+        let mut name = take_column(block, "name")?;
+        let value = take_column(block, "value")?;
+        value
+            .map_while(|value| {
+                Some(ProfileEvent {
+                    host_name: host_name.next()?,
+                    current_time: current_time.next()?,
+                    thread_id: thread_id.next()?,
+                    kind: kind.next()?,
+                    name: name.next()?,
+                    value,
+                })
+            })
+            .map(Ok)
+            .collect()
+    }
+}
 
 struct InnerClient<R: ClickhouseRead, W: ClickhouseWrite> {
     input: Option<InternalClientIn<R>>,
@@ -55,6 +162,8 @@ struct InnerClient<R: ClickhouseRead, W: ClickhouseWrite> {
     pending_queries: VecDeque<PendingQuery>,
     executing_query: Option<ExecutingQuery>,
     progress: broadcast::Sender<(Uuid, Progress)>,
+    logs: broadcast::Sender<(Uuid, ServerLog)>,
+    profile_events: broadcast::Sender<(Uuid, ProfileEvent)>,
     closed: ClosedReason,
     /// Reports the handshake result to [`Client::start`].
     ready: Option<oneshot::Sender<Result<ServerInfo>>>,
@@ -124,6 +233,8 @@ impl<R: ClickhouseRead + 'static, W: ClickhouseWrite> InnerClient<R, W> {
             pending_queries: VecDeque::new(),
             executing_query: None,
             progress: broadcast::channel(PROGRESS_CAPACITY).0,
+            logs: broadcast::channel(SIDE_CAPACITY).0,
+            profile_events: broadcast::channel(SIDE_CAPACITY).0,
             closed,
             ready: None,
         }
@@ -392,14 +503,34 @@ impl<R: ClickhouseRead + 'static, W: ClickhouseWrite> InnerClient<R, W> {
                 }
             }
             ServerPacket::TablesStatusResponse(_) => {}
-            ServerPacket::Log(_) => {}
+            ServerPacket::Log(data) => self.publish(&self.logs, data.block),
             ServerPacket::TableColumns(_) => {}
             ServerPacket::PartUUIDs(_) => {}
             ServerPacket::ReadTaskRequest => {}
-            ServerPacket::ProfileEvents(_) => {}
+            ServerPacket::ProfileEvents(data) => self.publish(&self.profile_events, data.block),
             ServerPacket::TimezoneUpdate(_) => {}
         }
         Ok(())
+    }
+
+    /// Hands the rows of a Log or ProfileEvents block to the subscribers, if any.
+    fn publish<T: FromBlock>(&self, to: &broadcast::Sender<(Uuid, T)>, block: Block) {
+        if to.receiver_count() == 0 {
+            return;
+        }
+        let id = self
+            .executing_query
+            .as_ref()
+            .map(|x| x.id)
+            .unwrap_or_default();
+        match T::from_block(block) {
+            Ok(rows) => {
+                for row in rows {
+                    let _ = to.send((id, row));
+                }
+            }
+            Err(e) => warn!("unreadable server side-channel block: {e}"),
+        }
     }
 
     async fn run_inner(&mut self, input: &mut Receiver<ClientRequest>) -> Result<()> {
@@ -544,6 +675,8 @@ struct ClientRequest {
 pub struct Client {
     sender: mpsc::Sender<ClientRequest>,
     progress: broadcast::Sender<(Uuid, Progress)>,
+    logs: broadcast::Sender<(Uuid, ServerLog)>,
+    profile_events: broadcast::Sender<(Uuid, ProfileEvent)>,
     closed: ClosedReason,
     options: Arc<QueryOptions>,
     server: Arc<ServerInfo>,
@@ -766,6 +899,8 @@ impl Client {
         mut inner: InnerClient<R, W>,
     ) -> Result<Self> {
         let progress = inner.progress.clone();
+        let logs = inner.logs.clone();
+        let profile_events = inner.profile_events.clone();
         let closed = inner.closed.clone();
         let (sender, receiver) = mpsc::channel(1024);
         let (ready, server) = oneshot::channel();
@@ -785,6 +920,8 @@ impl Client {
         let client = Client {
             sender,
             progress,
+            logs,
+            profile_events,
             closed,
             options: Arc::default(),
             server: Arc::new(server),
@@ -1102,6 +1239,19 @@ impl Client {
     ///       an ID (and possibly directly the streaming broadcast).
     pub fn subscribe_progress(&self) -> broadcast::Receiver<(Uuid, Progress)> {
         self.progress.subscribe()
+    }
+
+    /// Receives the server's log lines about the queries of this connection, with their query
+    /// id. The server only sends them to queries run with the setting `send_logs_level`
+    /// (`QueryOptions::setting("send_logs_level", "trace")`). Subscribe before the query.
+    pub fn subscribe_logs(&self) -> broadcast::Receiver<(Uuid, ServerLog)> {
+        self.logs.subscribe()
+    }
+
+    /// Receives the counters the server reports while it runs the queries of this connection,
+    /// with their query id. Subscribe before the query.
+    pub fn subscribe_profile_events(&self) -> broadcast::Receiver<(Uuid, ProfileEvent)> {
+        self.profile_events.subscribe()
     }
 }
 

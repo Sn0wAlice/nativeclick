@@ -412,3 +412,49 @@ async fn every_compression_round_trips() {
         assert_eq!(back, rows, "{compression:?}");
     }
 }
+
+/// Server logs and profile events reach the subscribers, tagged with the query id.
+#[tokio::test]
+async fn logs_and_profile_events_are_delivered() {
+    let client = super::get_client().await;
+    let id = nativeclick::Uuid::new_v4();
+    let with = client.with_options(
+        QueryOptions::new()
+            .query_id(id)
+            .setting("send_logs_level", "trace"),
+    );
+    let mut logs = client.subscribe_logs();
+    let mut events = client.subscribe_profile_events();
+
+    let rows = bounded(
+        "query",
+        with.query_collect::<RawRow>("SELECT sum(number) FROM numbers(100000)"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 1);
+
+    let mut lines = vec![];
+    while let Ok((query, log)) = logs.try_recv() {
+        assert_eq!(query, id);
+        assert_eq!(log.query_id, id.to_string());
+        lines.push(log);
+    }
+    assert!(!lines.is_empty(), "no log line received");
+    assert!(
+        lines
+            .iter()
+            .all(|x| !x.text.is_empty() && (1..=8).contains(&x.priority))
+    );
+
+    let mut names = vec![];
+    while let Ok((query, event)) = events.try_recv() {
+        assert_eq!(query, id);
+        assert!(
+            event.kind == "increment" || event.kind == "gauge",
+            "{event:?}"
+        );
+        names.push(event.name);
+    }
+    assert!(names.iter().any(|x| x == "SelectedRows"), "{names:?}");
+}

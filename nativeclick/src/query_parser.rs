@@ -136,6 +136,7 @@ pub(crate) fn quote_identifier(name: &str) -> String {
 }
 
 /// A `table` or `database.table` name with each part quoted.
+#[cfg(any(feature = "refinery", test))]
 pub(crate) fn quote_table(name: &str) -> String {
     name.split('.')
         .map(quote_identifier)

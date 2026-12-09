@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.26.11
+
+Targets **ClickHouse 26.11** and supports **26.1 to 26.11**, the targeted version and the 10 releases before it, all tested in CI. 25.11 and 25.12 leave the window.
+
+- Tested against ClickHouse 26.10 and 26.11: the whole suite passes, no client change was needed.
+- The client still speaks native protocol revision **54493**. 26.10 announces 54494 and 26.11 announces 54497. The revisions in between add nothing a plain client has to read, except `INSERT ... RETURNING` (54495), which is not supported yet: on these servers such a query fails with the server's `NOT_IMPLEMENTED` error.
+- The client version sent to the server is now 26.11.
+
+### Added and fixed
 
 - Compressed INSERT data is sent in frames of at most 1 MiB, like `clickhouse-client`. A block used to go out as a single frame, which fails on very large blocks.
 - `Client::query_with_totals` returns the rows with the `WITH TOTALS` row, the extremes and the row count before `LIMIT`. These packets used to be dropped.
@@ -17,14 +25,6 @@
 - `ClientOptions` no longer prints `password` and `jwt` in its `Debug` output.
 - The type of a `DynamicValue` argument is escaped. A quote in it (an Enum name) used to break the query.
 - `ClickhouseLock` quotes its table name and its cluster name, and the migrations table name is quoted. A lock named `a.b` is now the table `_lock_a.b` of the current database, not the table `b` of the database `_lock_a`.
-
-## 0.26.11
-
-Targets **ClickHouse 26.11** and supports **26.1 to 26.11**, the targeted version and the 10 releases before it, all tested in CI. 25.11 and 25.12 leave the window.
-
-- Tested against ClickHouse 26.10 and 26.11: the whole suite passes, no client change was needed.
-- The client still speaks native protocol revision **54493**. 26.10 announces 54494 and 26.11 announces 54497. The revisions in between add nothing a plain client has to read, except `INSERT ... RETURNING` (54495), which is not supported yet: on these servers such a query fails with the server's `NOT_IMPLEMENTED` error.
-- The client version sent to the server is now 26.11.
 
 ## 0.26.9
 

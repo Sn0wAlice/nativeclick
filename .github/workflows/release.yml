@@ -25,7 +25,7 @@ jobs:
     services:
       clickhouse:
         # The version this release targets (crate 0.MAJOR.MINOR).
-        image: clickhouse/clickhouse-server:26.9
+        image: clickhouse/clickhouse-server:26.11
         ports:
           - 9000:9000
         env:

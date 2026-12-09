@@ -5,7 +5,6 @@ use crate::{
     protocol::{self, *},
 };
 use tokio::io::AsyncWriteExt;
-use uuid::Uuid;
 
 /// Client name sent in the Hello and in every query's client info: servers with
 /// `validate_tcp_client_information` require both to match.
@@ -54,7 +53,7 @@ pub struct ClientInfo<'a> {
     pub quota_key: &'a str,
     pub distributed_depth: u64,
     pub client_version_patch: u64,
-    pub open_telemetry: Option<OpenTelemetry<'a>>,
+    pub open_telemetry: Option<&'a TraceContext>,
     pub client_agent: &'a str,
 }
 
@@ -89,11 +88,11 @@ impl ClientInfo<'_> {
         if revision >= DBMS_MIN_REVISION_WITH_OPENTELEMETRY {
             if let Some(telemetry) = &self.open_telemetry {
                 to.write_u8(1u8).await?;
-                let (high, low) = telemetry.trace_id.as_u64_pair();
-                to.write_u64_le(high).await?;
-                to.write_u64_le(low).await?;
+                // A UUID on the wire: high half, then low half.
+                to.write_u64_le((telemetry.trace_id >> 64) as u64).await?;
+                to.write_u64_le(telemetry.trace_id as u64).await?;
                 to.write_u64_le(telemetry.span_id).await?;
-                to.write_string(telemetry.tracestate).await?;
+                to.write_string(&telemetry.tracestate).await?;
                 to.write_u8(telemetry.trace_flags).await?;
             } else {
                 to.write_u8(0u8).await?;
@@ -125,12 +124,17 @@ impl ClientInfo<'_> {
     }
 }
 
-#[allow(dead_code)]
-pub struct OpenTelemetry<'a> {
-    trace_id: Uuid,
-    span_id: u64,
-    tracestate: &'a str,
-    trace_flags: u8,
+/// OpenTelemetry trace context of a query (the W3C `traceparent` and `tracestate` headers), see
+/// [`crate::QueryOptions::trace_context`]. The server's spans for the query become children of
+/// `span_id` in the trace `trace_id`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TraceContext {
+    pub trace_id: u128,
+    /// The caller's span, parent of the server's spans.
+    pub span_id: u64,
+    pub tracestate: String,
+    /// `1` when the trace is sampled: the server only records spans for sampled traces.
+    pub trace_flags: u8,
 }
 
 #[repr(u64)]

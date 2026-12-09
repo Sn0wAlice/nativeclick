@@ -27,7 +27,7 @@ use crate::{
     internal_client_in::InternalClientIn,
     internal_client_out::{
         CLIENT_NAME, ClientHello, ClientInfo, InternalClientOut, Query, QueryKind as OutQueryKind,
-        QueryProcessingStage,
+        QueryProcessingStage, TraceContext,
     },
     io::{ClickhouseRead, ClickhouseWrite},
     progress::Progress,
@@ -295,7 +295,7 @@ impl<R: ClickhouseRead + 'static, W: ClickhouseWrite> InnerClient<R, W> {
                     quota_key: &self.options.quota_key,
                     distributed_depth: 0,
                     client_version_patch: 0,
-                    open_telemetry: None,
+                    open_telemetry: query.options.trace_context.as_ref(),
                     client_agent: "",
                 },
                 settings: &settings,
@@ -802,6 +802,8 @@ pub struct QueryOptions {
     /// Limit for each query, until its last block. On expiry the query fails with
     /// [`NativeclickError::Timeout`] and is cancelled on the server.
     pub timeout: Option<Duration>,
+    /// OpenTelemetry trace the queries belong to.
+    pub trace_context: Option<TraceContext>,
 }
 
 impl QueryOptions {
@@ -844,6 +846,12 @@ impl QueryOptions {
 
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = Some(timeout);
+        self
+    }
+
+    /// Attaches the queries to an OpenTelemetry trace.
+    pub fn trace_context(mut self, context: TraceContext) -> Self {
+        self.trace_context = Some(context);
         self
     }
 }

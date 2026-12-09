@@ -75,6 +75,7 @@ pub use nativeclick_derive::Row;
 pub use client::*;
 pub use convert::*;
 pub use errors::*;
+pub use internal_client_out::TraceContext;
 pub use protocol::Compression;
 pub use types::{Type, Tz};
 pub use values::*;

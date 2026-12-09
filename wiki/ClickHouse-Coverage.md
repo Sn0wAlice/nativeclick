@@ -9,7 +9,7 @@ The client speaks protocol revision **54493**. The server's current revision is 
 - **Packets read:** Data, Exception, Progress, Pong, EndOfStream, ProfileInfo, Totals, Extremes, Log, ProfileEvents, TableColumns, TimezoneUpdate.
 - **Column formats:** sparse and replicated columns, strings with a separate size stream.
 - **Compression:** reads LZ4, ZSTD and uncompressed frames; writes LZ4, ZSTD or uncompressed data per connection, in frames of at most 1 MiB.
-- **Queries:** settings, server-side `{name:Type}` parameters, query id, timeout, cancellation, progress events, server logs (`send_logs_level`) and profile events, `WITH TOTALS`, extremes, row count before `LIMIT`.
+- **Queries:** settings, server-side `{name:Type}` parameters, query id, timeout, cancellation, progress events, server logs (`send_logs_level`) and profile events, OpenTelemetry trace context, `WITH TOTALS`, extremes, row count before `LIMIT`.
 - **Connection:** user and password, JWT, TLS, quota key, connect timeout, ping, server info, bb8 pool.
 - **Types:** every type of the documentation except those listed below. See the [type table](https://github.com/Sn0wAlice/nativeclick#types).
 
@@ -22,7 +22,6 @@ The client speaks protocol revision **54493**. The server's current revision is 
 | `INSERT ... RETURNING` (revision 54495) | The query fails with the server's `NOT_IMPLEMENTED` error. |
 | Revisions 54494 to 54499 | Apart from `RETURNING`, these mostly concern server-to-server exchanges; 54499 adds two fields to the client info. |
 | External tables | A query cannot carry a temporary table (for `GLOBAL IN` or a `JOIN` on local data). |
-| OpenTelemetry trace context | Never sent. |
 | Chunked packets | The client announces `notchunked`. A server configured to require chunked packets refuses the connection. |
 | SSH key authentication | The `SshChallenge` packet is an error. |
 | Several hosts | The pool takes one address: no failover, no load balancing between replicas. |

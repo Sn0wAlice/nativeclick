@@ -458,3 +458,50 @@ async fn logs_and_profile_events_are_delivered() {
     }
     assert!(names.iter().any(|x| x == "SelectedRows"), "{names:?}");
 }
+
+/// The trace context of a query reaches the server: its spans are recorded under that trace,
+/// as children of the caller's span.
+#[tokio::test]
+async fn trace_context_is_recorded_by_the_server() {
+    #[derive(nativeclick::Row)]
+    struct Spans {
+        spans: u64,
+        children: u64,
+    }
+
+    let client = super::get_client().await;
+    let trace_id = nativeclick::Uuid::new_v4();
+    let span_id = 0x1122_3344_5566_7788u64;
+    let traced = client.with_options(QueryOptions::new().trace_context(
+        nativeclick::TraceContext {
+            trace_id: trace_id.as_u128(),
+            span_id,
+            tracestate: "vendor=nativeclick".to_string(),
+            trace_flags: 1,
+        },
+    ));
+    bounded(
+        "traced",
+        traced.execute("SELECT sum(number) FROM numbers(1000)"),
+    )
+    .await
+    .unwrap();
+    bounded("flush", client.execute("SYSTEM FLUSH LOGS"))
+        .await
+        .unwrap();
+
+    let found: Spans = bounded(
+        "spans",
+        client.query_one(format!(
+            "SELECT count() AS spans, countIf(parent_span_id = {span_id}) AS children \
+             FROM system.opentelemetry_span_log WHERE trace_id = toUUID('{trace_id}')"
+        )),
+    )
+    .await
+    .unwrap();
+    assert!(found.spans > 0, "no span recorded for the trace");
+    assert!(
+        found.children > 0,
+        "no span is a child of the caller's span"
+    );
+}

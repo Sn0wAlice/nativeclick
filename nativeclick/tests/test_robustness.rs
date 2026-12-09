@@ -938,3 +938,42 @@ async fn totals_extremes_and_rows_before_limit() {
     assert_eq!(result.totals, None);
     assert_eq!(result.extremes, None);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Client-side `$N` arguments and generated SQL
+// ---------------------------------------------------------------------------------------------
+
+/// A negative argument right after a `-` used to make `--`, a comment that removed the rest of
+/// the line, here the second condition.
+#[tokio::test]
+async fn negative_argument_does_not_comment_out_the_query() {
+    #[derive(Row)]
+    struct Count {
+        c: u64,
+    }
+    let client = super::get_client().await;
+    let query = nativeclick::QueryBuilder::new(
+        "SELECT count() AS c FROM numbers(10) WHERE number > 0 -$1 AND number = 3",
+    )
+    .arg(-1i64);
+    let row: Count = bounded("count", client.query_one(query)).await.unwrap();
+    assert_eq!(row.c, 1);
+}
+
+/// The type of a dynamic value is sent inside a string literal; a quote in it (an Enum name)
+/// used to break the query.
+#[tokio::test]
+async fn dynamic_argument_with_a_quote_in_its_type() {
+    #[derive(Row)]
+    struct Name {
+        d: String,
+    }
+    let client = super::get_client().await;
+    let value = nativeclick::DynamicValue {
+        type_: Type::Enum8(vec![("it's".to_string(), 1)]),
+        value: Value::Enum8(1),
+    };
+    let query = nativeclick::QueryBuilder::new("SELECT toString($1) AS d").arg(value);
+    let row: Name = bounded("enum", client.query_one(query)).await.unwrap();
+    assert_eq!(row.d, "it's");
+}

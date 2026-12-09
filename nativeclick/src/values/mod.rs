@@ -493,7 +493,12 @@ impl fmt::Display for Value {
                     width = *precision
                 )
             }
-            Value::Dynamic(x) => write!(f, "CAST({}, '{}')", x.value, x.type_),
+            Value::Dynamic(x) => {
+                // The type is a string literal: it can hold quotes (Enum names).
+                write!(f, "CAST({}, '", x.value)?;
+                escape_string(f, x.type_.to_string())?;
+                write!(f, "')")
+            }
         }
     }
 }

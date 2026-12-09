@@ -164,6 +164,7 @@ impl AsyncQuery<Vec<Migration>> for Client {
 
 impl AsyncMigrate for Client {
     fn assert_migrations_table_query(migration_table_name: &str) -> String {
+        let migration_table_name = query_parser::quote_table(migration_table_name);
         format!(
             "CREATE TABLE IF NOT EXISTS {migration_table_name}(
             version INT,
@@ -257,8 +258,10 @@ impl AsyncQuery<Vec<Migration>> for ClusterMigration {
 
 impl AsyncMigrate for ClusterMigration {
     fn assert_migrations_table_query(migration_table_name: &str) -> String {
+        let local = query_parser::quote_table(&format!("{migration_table_name}_local"));
+        let migration_table_name = query_parser::quote_table(migration_table_name);
         format!(
-            r"CREATE TABLE IF NOT EXISTS {migration_table_name}_local ON CLUSTER %CLUSTER%(
+            r"CREATE TABLE IF NOT EXISTS {local} ON CLUSTER %CLUSTER%(
                 version INT,
                 name VARCHAR(255),
                 applied_on VARCHAR(255),
@@ -267,7 +270,7 @@ impl AsyncMigrate for ClusterMigration {
             CREATE TABLE IF NOT EXISTS
                 {migration_table_name}
             ON CLUSTER %CLUSTER%
-            AS {migration_table_name}_local ENGINE = Distributed(%CLUSTER%, %DATABASE%, {migration_table_name}_local, rand());
+            AS {local} ENGINE = Distributed(%CLUSTER%, %DATABASE%, {local}, rand());
             ",
         )
     }

@@ -11,6 +11,13 @@
 - `QueryOptions::trace_context` attaches queries to an OpenTelemetry trace: the server records its spans under that trace, as children of the caller's span.
 - The client info fields of protocol revision 54499 (`http_host`, `tls_sni`) are written when that revision is negotiated. The client still announces 54493: only `INSERT ... RETURNING` (54495) keeps it there.
 
+### Security
+
+- A negative number passed as a client-side `$N` argument is written in parentheses. Right after a `-` it used to form `--`, a comment that removed the rest of the line: `a -$1 AND b = 1` with `-1` lost its second condition.
+- `ClientOptions` no longer prints `password` and `jwt` in its `Debug` output.
+- The type of a `DynamicValue` argument is escaped. A quote in it (an Enum name) used to break the query.
+- `ClickhouseLock` quotes its table name and its cluster name, and the migrations table name is quoted. A lock named `a.b` is now the table `_lock_a.b` of the current database, not the table `b` of the database `_lock_a`.
+
 ## 0.26.11
 
 Targets **ClickHouse 26.11** and supports **26.1 to 26.11**, the targeted version and the 10 releases before it, all tested in CI. 25.11 and 25.12 leave the window.

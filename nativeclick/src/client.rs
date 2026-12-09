@@ -728,7 +728,7 @@ impl From<protocol::ServerHello> for ServerInfo {
 }
 
 /// Options set for a Clickhouse connection.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ClientOptions {
     pub username: String,
     pub password: String,
@@ -743,6 +743,23 @@ pub struct ClientOptions {
     pub jwt: String,
     /// Compression of data blocks, in both directions.
     pub compression: Compression,
+}
+
+/// Never prints the credentials.
+impl std::fmt::Debug for ClientOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redact = |secret: &str| if secret.is_empty() { "" } else { "<redacted>" };
+        f.debug_struct("ClientOptions")
+            .field("username", &self.username)
+            .field("password", &redact(&self.password))
+            .field("default_database", &self.default_database)
+            .field("tcp_nodelay", &self.tcp_nodelay)
+            .field("quota_key", &self.quota_key)
+            .field("connect_timeout", &self.connect_timeout)
+            .field("jwt", &redact(&self.jwt))
+            .field("compression", &self.compression)
+            .finish()
+    }
 }
 
 impl Default for ClientOptions {

@@ -30,3 +30,31 @@ async fn test_client() {
     println!("lock2 locked");
     handle2.unlock().await.unwrap();
 }
+
+/// The lock name is quoted: text that would be SQL stays one table name.
+#[tokio::test]
+async fn lock_name_is_not_sql() {
+    let client = super::get_client().await;
+    client
+        .execute("DROP TABLE IF EXISTS lock_victim")
+        .await
+        .unwrap();
+    client
+        .execute("CREATE TABLE lock_victim (i Int64) ENGINE = Memory")
+        .await
+        .unwrap();
+
+    let lock = ClickhouseLock::new(
+        client.clone(),
+        "x (i Int64) ENGINE = Null AS SELECT 1; DROP TABLE lock_victim --",
+    );
+    let handle = lock.try_lock().await.unwrap().expect("lock is free");
+    assert!(lock.try_lock().await.unwrap().is_none());
+    handle.unlock().await.unwrap();
+
+    client
+        .execute("SELECT count() FROM lock_victim")
+        .await
+        .unwrap();
+    client.execute("DROP TABLE lock_victim").await.unwrap();
+}

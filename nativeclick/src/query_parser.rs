@@ -104,7 +104,14 @@ pub fn parse_query_arguments(query: &str, arguments: &[Value]) -> String {
         match piece {
             Piece::Text(text) => out.push_str(text),
             Piece::Argument(index, _) if index > 0 && index <= arguments.len() => {
-                write!(&mut out, "{}", arguments[index - 1]).unwrap()
+                let start = out.len();
+                write!(&mut out, "{}", arguments[index - 1]).unwrap();
+                // A negative value right after a `-` would read as `--`, a comment that swallows
+                // the rest of the line.
+                if out[start..].starts_with('-') {
+                    out.insert(start, '(');
+                    out.push(')');
+                }
             }
             Piece::Argument(_, text) => out.push_str(text),
             Piece::EscapedDollar => out.push('$'),
@@ -112,6 +119,33 @@ pub fn parse_query_arguments(query: &str, arguments: &[Value]) -> String {
         }
     }
     out
+}
+
+/// `name` as a quoted SQL identifier (backticks), whatever it contains.
+pub(crate) fn quote_identifier(name: &str) -> String {
+    let mut out = String::with_capacity(name.len() + 2);
+    out.push('`');
+    for c in name.chars() {
+        if c == '`' || c == '\\' {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out.push('`');
+    out
+}
+
+/// A `table` or `database.table` name with each part quoted.
+pub(crate) fn quote_table(name: &str) -> String {
+    name.split('.')
+        .map(quote_identifier)
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+/// `value` as a SQL string literal.
+pub(crate) fn quote_string(value: &str) -> String {
+    Value::string(value).to_string()
 }
 
 /// Splits a series of semicolon-delimited queries into individual queries
@@ -245,6 +279,35 @@ mod tests {
             ),
             "SELECT a, b FROM x WHERE x.y = 'te\\'st' AND x.z = $0"
         );
+    }
+
+    #[test]
+    fn negative_arguments_cannot_start_a_comment() {
+        let rest = "AND tenant = 1";
+        for (value, written) in [
+            (Value::Int32(-5), "(-5)"),
+            (Value::Float64(-0.5), "(-0.5)"),
+            (Value::Float64(f64::NEG_INFINITY), "(-inf)"),
+            (Value::Int128(-5), "(-5::Int128)"),
+            (Value::Decimal64(2, -150), "(-1.50)"),
+            (Value::Int32(5), "5"),
+        ] {
+            let query = parse_query_arguments(&format!("SELECT a -$1 {rest}"), &[value]);
+            assert_eq!(query, format!("SELECT a -{written} {rest}"));
+            assert!(!query.contains("--"));
+        }
+    }
+
+    #[test]
+    fn identifiers_and_strings_are_quoted() {
+        assert_eq!(quote_identifier("lock"), "`lock`");
+        assert_eq!(quote_identifier("a`b\\c"), "`a\\`b\\\\c`");
+        assert_eq!(
+            quote_identifier("x (i Int8); DROP TABLE y --"),
+            "`x (i Int8); DROP TABLE y --`"
+        );
+        assert_eq!(quote_table("db.table"), "`db`.`table`");
+        assert_eq!(quote_string("it's"), "'it\\'s'");
     }
 
     #[test]

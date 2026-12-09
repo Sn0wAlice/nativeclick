@@ -505,3 +505,20 @@ async fn trace_context_is_recorded_by_the_server() {
         "no span is a child of the caller's span"
     );
 }
+
+#[test]
+fn debug_output_hides_credentials() {
+    let options = ClientOptions {
+        password: "hunter2".to_string(),
+        jwt: "tok.en".to_string(),
+        ..Default::default()
+    };
+    let debug = format!("{options:?}");
+    assert!(
+        !debug.contains("hunter2") && !debug.contains("tok.en"),
+        "{debug}"
+    );
+    assert!(debug.contains("username: \"default\""), "{debug}");
+    // An unset secret is shown as empty, so a missing password stays visible.
+    assert!(format!("{:?}", ClientOptions::default()).contains("password: \"\""));
+}

@@ -2,7 +2,10 @@ use std::time::Duration;
 
 use log::error;
 
-use crate::{Client, NativeclickError};
+use crate::{
+    Client, NativeclickError,
+    query_parser::{quote_identifier, quote_string},
+};
 
 /// A hack implementation of a global lock for things like migrations
 #[derive(Clone)]
@@ -21,21 +24,28 @@ impl ClickhouseLock {
     /// Initialize a new lock.
     pub fn new(client: Client, name: impl AsRef<str>) -> Self {
         Self {
-            name: name.as_ref().to_string(),
+            // The table of the lock, quoted: the name can be any text.
+            name: quote_identifier(&format!("_lock_{}", name.as_ref())),
             client,
             cluster_str: String::new(),
         }
     }
 
     pub fn with_cluster(mut self, cluster: impl AsRef<str>) -> Self {
-        self.cluster_str = format!(" ON CLUSTER {}", cluster.as_ref());
+        // Accepts a name already written as a string literal, like `'{cluster}'`.
+        let cluster = cluster.as_ref();
+        let cluster = cluster
+            .strip_prefix('\'')
+            .and_then(|x| x.strip_suffix('\''))
+            .unwrap_or(cluster);
+        self.cluster_str = format!(" ON CLUSTER {}", quote_string(cluster));
         self
     }
 
     /// Attempts to lock this table a single time.
     pub async fn try_lock(&self) -> Result<Option<ClickhouseLockHandle<'_>>, NativeclickError> {
         let query = format!(
-            "CREATE TABLE _lock_{}{} (i Int64)ENGINE=Null",
+            "CREATE TABLE {}{} (i Int64)ENGINE=Null",
             self.name, self.cluster_str
         );
 
@@ -57,7 +67,7 @@ impl ClickhouseLock {
     /// Attempts to lock this table.
     pub async fn lock(&self) -> Result<ClickhouseLockHandle<'_>, NativeclickError> {
         let query = format!(
-            "CREATE TABLE _lock_{}{} (i Int64)ENGINE=Null",
+            "CREATE TABLE {}{} (i Int64)ENGINE=Null",
             self.name, self.cluster_str
         );
 
@@ -82,7 +92,7 @@ impl ClickhouseLock {
     pub async fn reset(&self) -> Result<(), NativeclickError> {
         self.client
             .execute(format!(
-                "DROP TABLE IF EXISTS _lock_{}{} SYNC",
+                "DROP TABLE IF EXISTS {}{} SYNC",
                 self.name, self.cluster_str
             ))
             .await

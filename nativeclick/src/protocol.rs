@@ -245,12 +245,3 @@ pub enum CompressionMethod {
     #[cfg_attr(feature = "compression", default)]
     LZ4,
 }
-
-impl CompressionMethod {
-    pub fn byte(&self) -> u8 {
-        match self {
-            CompressionMethod::None => 0x02,
-            CompressionMethod::LZ4 => 0x82,
-        }
-    }
-}

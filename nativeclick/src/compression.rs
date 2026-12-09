@@ -12,30 +12,38 @@ use crate::internal_client_in::MAX_COMPRESSION_SIZE;
 use crate::io::ClickhouseRead;
 use crate::{NativeclickError, Result};
 
-pub async fn compress_block(block: Block, revision: u64) -> Result<(Vec<u8>, usize)> {
+/// Largest uncompressed payload of one compressed frame: the default `max_compress_block_size`,
+/// which `clickhouse-client` also uses. The server caps a frame at 1 GiB.
+pub const MAX_COMPRESS_BLOCK_SIZE: usize = 1 << 20;
+
+/// Method byte of an LZ4 frame.
+pub const LZ4_METHOD: u8 = 0x82;
+
+/// Serializes `block` and encodes it as consecutive LZ4 frames of at most
+/// [`MAX_COMPRESS_BLOCK_SIZE`] uncompressed bytes each (checksum, header, payload), which the
+/// server reads back as one stream.
+pub async fn compress_block(block: Block, revision: u64) -> Result<Vec<u8>> {
     let mut raw = vec![];
     block.write(&mut raw, revision).await?;
-    let raw_len = raw.len();
-    let mut compressed = Vec::<u8>::with_capacity(raw.len() + (raw.len() / 255) + 16 + 1);
-    let out_len = unsafe {
-        lz4::liblz4::LZ4_compress_default(
-            raw.as_ptr() as *const c_char,
-            compressed.as_mut_ptr() as *mut c_char,
-            raw.len() as i32,
-            compressed.capacity() as i32,
-        )
-    };
-    if out_len <= 0 {
-        return Err(NativeclickError::Compression(
-            "invalid compression state".to_string(),
-        ));
-    }
-    if out_len as usize > compressed.capacity() {
-        panic!("buffer overflow in compress_block?");
-    }
-    unsafe { compressed.set_len(out_len as usize) };
+    compress_frames(&raw, MAX_COMPRESS_BLOCK_SIZE)
+}
 
-    Ok((compressed, raw_len))
+fn compress_frames(raw: &[u8], max_frame: usize) -> Result<Vec<u8>> {
+    let mut out = Vec::with_capacity(raw.len() / 2);
+    for chunk in raw.chunks(max_frame) {
+        let compressed = lz4::block::compress(chunk, None, false)
+            .map_err(|e| NativeclickError::Compression(format!("LZ4 compression failed: {e}")))?;
+        let mut frame = Vec::with_capacity(compressed.len() + 9);
+        frame.push(LZ4_METHOD);
+        frame.extend_from_slice(&(compressed.len() as u32 + 9).to_le_bytes());
+        frame.extend_from_slice(&(chunk.len() as u32).to_le_bytes());
+        frame.extend_from_slice(&compressed);
+        let hash = cityhash_rs::cityhash_102_128(&frame);
+        out.extend_from_slice(&((hash >> 64) as u64).to_le_bytes());
+        out.extend_from_slice(&(hash as u64).to_le_bytes());
+        out.extend_from_slice(&frame);
+    }
+    Ok(out)
 }
 
 /// Method byte of a ZSTD frame. The server picks the codec (`network_compression_method`,
@@ -45,7 +53,7 @@ const ZSTD_METHOD: u8 = 0x90;
 pub fn decompress_block(method: u8, data: &[u8], decompressed_size: u32) -> Result<Vec<u8>> {
     let output = match method {
         0x02 => data.to_vec(),
-        0x82 => decompress_lz4(data, decompressed_size)?,
+        LZ4_METHOD => decompress_lz4(data, decompressed_size)?,
         ZSTD_METHOD => zstd::bulk::decompress(data, decompressed_size as usize).map_err(|e| {
             NativeclickError::Compression(format!("malformed ZSTD compressed block: {e}"))
         })?,
@@ -243,5 +251,36 @@ mod tests {
 
         let data = frame(0x99, &raw, size);
         assert!(read_compressed_blob(&mut &data[..]).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn splits_large_payloads_into_frames() {
+        // Poorly compressible, and not a multiple of the frame size.
+        let raw: Vec<u8> = (0..2500u32)
+            .flat_map(|i| i.wrapping_mul(2654435761).to_le_bytes())
+            .collect();
+        // 'static: DecompressionReader needs it.
+        let data: &'static [u8] = compress_frames(&raw, 4096).unwrap().leak();
+
+        let mut input = data;
+        let mut frames = 0;
+        let mut got = vec![];
+        while !input.is_empty() {
+            let frame = read_compressed_blob(&mut input).await.unwrap();
+            assert!(frame.len() <= 4096);
+            got.extend(frame);
+            frames += 1;
+        }
+        assert_eq!(frames, raw.len().div_ceil(4096));
+        assert_eq!(got, raw);
+
+        // What the server does: read the frames back as one stream.
+        let mut input = data;
+        let mut got = vec![0u8; raw.len()];
+        DecompressionReader::new(&mut input)
+            .read_exact(&mut got)
+            .await
+            .unwrap();
+        assert_eq!(got, raw);
     }
 }

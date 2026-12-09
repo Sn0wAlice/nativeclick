@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Compressed INSERT data is sent in frames of at most 1 MiB, like `clickhouse-client`. A block used to go out as a single frame, which fails on very large blocks.
+
 ## 0.26.11
 
 Targets **ClickHouse 26.11** and supports **26.1 to 26.11**, the targeted version and the 10 releases before it, all tested in CI. 25.11 and 25.12 leave the window.

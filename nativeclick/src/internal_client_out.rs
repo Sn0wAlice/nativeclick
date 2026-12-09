@@ -279,24 +279,14 @@ impl<W: ClickhouseWrite> InternalClientOut<W> {
     }
 
     #[cfg(feature = "compression")]
-    async fn compress_data(&mut self, byte: u8, block: Block) -> Result<()> {
-        let (out, decompressed_size) =
-            crate::compression::compress_block(block, self.revision).await?;
-        let mut new_out = Vec::with_capacity(out.len() + 5);
-        new_out.push(byte);
-        new_out.extend_from_slice(&(out.len() as u32 + 9).to_le_bytes()[..]);
-        new_out.extend_from_slice(&(decompressed_size as u32).to_le_bytes()[..]);
-        new_out.extend(out);
-
-        let hash = cityhash_rs::cityhash_102_128(&new_out[..]);
-        self.writer.write_u64_le((hash >> 64) as u64).await?;
-        self.writer.write_u64_le(hash as u64).await?;
-        self.writer.write_all(&new_out[..]).await?;
+    async fn compress_data(&mut self, block: Block) -> Result<()> {
+        let frames = crate::compression::compress_block(block, self.revision).await?;
+        self.writer.write_all(&frames).await?;
         Ok(())
     }
 
     #[cfg(not(feature = "compression"))]
-    async fn compress_data(&mut self, _byte: u8, _block: Block) -> Result<()> {
+    async fn compress_data(&mut self, _block: Block) -> Result<()> {
         panic!(
             "attempted to use compression when not compiled with `compression` feature in nativeclick"
         );
@@ -324,8 +314,7 @@ impl<W: ClickhouseWrite> InternalClientOut<W> {
                 block.write(&mut self.writer, self.revision).await?;
             }
             CompressionMethod::LZ4 => {
-                self.compress_data(CompressionMethod::LZ4.byte(), block)
-                    .await?;
+                self.compress_data(block).await?;
             }
         }
 
